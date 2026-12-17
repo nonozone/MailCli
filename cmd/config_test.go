@@ -482,3 +482,97 @@ accounts:
 		t.Fatalf("expected incomplete imap inbound config to disable read and mutation capabilities: %+v", got.Capabilities)
 	}
 }
+
+func TestConfigInitShowDoctorAndCapabilitiesForHTTPDriver(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+
+	initCmd := NewRootCmd()
+	var initOut bytes.Buffer
+	initCmd.SetOut(&initOut)
+	initCmd.SetErr(&initOut)
+	initCmd.SetArgs([]string{
+		"config", "init",
+		"--config", configPath,
+		"--account", "relay",
+		"--driver", "http",
+		"--base-url", "https://mail.example.com/api/v1/",
+		"--username", "me@example.com",
+		"--timeout", "15s",
+		"--header", "Authorization=Bearer ${TEST_MAILCLI_HTTP_TOKEN}",
+		"--header", "CF-Access-Client-Id=${TEST_MAILCLI_CF_ID}",
+	})
+	if err := initCmd.Execute(); err != nil {
+		t.Fatalf("expected http config init to succeed: %v\n%s", err, initOut.String())
+	}
+
+	// config show must redact header values.
+	t.Setenv("TEST_MAILCLI_HTTP_TOKEN", "top-secret-token")
+	t.Setenv("TEST_MAILCLI_CF_ID", "cf-id-value")
+
+	showCmd := NewRootCmd()
+	var showOut bytes.Buffer
+	showCmd.SetOut(&showOut)
+	showCmd.SetErr(&showOut)
+	showCmd.SetArgs([]string{"config", "show", "--config", configPath})
+	if err := showCmd.Execute(); err != nil {
+		t.Fatalf("expected config show to succeed: %v", err)
+	}
+	if strings.Contains(showOut.String(), "top-secret-token") || strings.Contains(showOut.String(), "cf-id-value") {
+		t.Fatalf("config show leaked header secret:\n%s", showOut.String())
+	}
+	if !strings.Contains(showOut.String(), "Authorization: <redacted>") || !strings.Contains(showOut.String(), "base_url: https://mail.example.com/api/v1") {
+		t.Fatalf("unexpected config show output:\n%s", showOut.String())
+	}
+
+	// config doctor should pass when env vars are set.
+	docCmd := NewRootCmd()
+	var docOut bytes.Buffer
+	docCmd.SetOut(&docOut)
+	docCmd.SetErr(&docOut)
+	docCmd.SetArgs([]string{"config", "doctor", "--config", configPath})
+	if err := docCmd.Execute(); err != nil {
+		t.Fatalf("expected config doctor to succeed: %v", err)
+	}
+	var diag schema.ConfigDiagnostics
+	if err := json.Unmarshal(bytes.TrimSpace(docOut.Bytes()), &diag); err != nil {
+		t.Fatalf("decode doctor output: %v", err)
+	}
+	if diag.Status != "ok" {
+		t.Fatalf("expected doctor status ok when env vars are set, got %+v", diag)
+	}
+
+	// config doctor should report error when a referenced env var is unset.
+	t.Setenv("TEST_MAILCLI_HTTP_TOKEN", "")
+	docCmd2 := NewRootCmd()
+	var docOut2 bytes.Buffer
+	docCmd2.SetOut(&docOut2)
+	docCmd2.SetErr(&docOut2)
+	docCmd2.SetArgs([]string{"config", "doctor", "--config", configPath})
+	if err := docCmd2.Execute(); err != nil {
+		t.Fatalf("expected config doctor to succeed: %v", err)
+	}
+	var diag2 schema.ConfigDiagnostics
+	if err := json.Unmarshal(bytes.TrimSpace(docOut2.Bytes()), &diag2); err != nil {
+		t.Fatalf("decode doctor output: %v", err)
+	}
+	if diag2.Status != "error" || !strings.Contains(docOut2.String(), "http_header_env_unset") {
+		t.Fatalf("expected doctor error for unset header env, got %s", docOut2.String())
+	}
+
+	// config capabilities should report full read+write+outbound support.
+	capCmd := NewRootCmd()
+	var capOut bytes.Buffer
+	capCmd.SetOut(&capOut)
+	capCmd.SetErr(&capOut)
+	capCmd.SetArgs([]string{"config", "capabilities", "--config", configPath})
+	if err := capCmd.Execute(); err != nil {
+		t.Fatalf("expected config capabilities to succeed: %v", err)
+	}
+	var caps schema.AccountCapabilities
+	if err := json.Unmarshal(bytes.TrimSpace(capOut.Bytes()), &caps); err != nil {
+		t.Fatalf("decode capabilities: %v", err)
+	}
+	if !caps.Configuration.InboundConfigured || !caps.Configuration.OutboundConfigured || !caps.Capabilities.Send || !caps.Capabilities.List || !caps.Capabilities.Delete {
+		t.Fatalf("expected full capabilities for http driver, got %+v", caps)
+	}
+}

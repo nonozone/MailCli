@@ -32,11 +32,14 @@ type AccountConfig struct {
 	Password     string `yaml:"password,omitempty"`
 	TLS          bool   `yaml:"tls,omitempty"`
 	Mailbox      string `yaml:"mailbox,omitempty"`
-	SMTPHost     string `yaml:"smtp_host,omitempty"`
-	SMTPPort     int    `yaml:"smtp_port,omitempty"`
-	SMTPUsername string `yaml:"smtp_username,omitempty"`
-	SMTPPassword string `yaml:"smtp_password,omitempty"`
-	SMTPTLS      bool   `yaml:"smtp_tls,omitempty"`
+	SMTPHost     string            `yaml:"smtp_host,omitempty"`
+	SMTPPort     int               `yaml:"smtp_port,omitempty"`
+	SMTPUsername string            `yaml:"smtp_username,omitempty"`
+	SMTPPassword string            `yaml:"smtp_password,omitempty"`
+	SMTPTLS      bool              `yaml:"smtp_tls,omitempty"`
+	BaseURL      string            `yaml:"base_url,omitempty"`
+	Headers      map[string]string `yaml:"headers,omitempty"`
+	Timeout      string            `yaml:"timeout,omitempty"`
 }
 
 func DefaultPath() string {
@@ -69,6 +72,13 @@ func Unmarshal(data []byte) (Config, error) {
 	for i := range cfg.Accounts {
 		cfg.Accounts[i].Password = expandSecretEnv(cfg.Accounts[i].Password)
 		cfg.Accounts[i].SMTPPassword = expandSecretEnv(cfg.Accounts[i].SMTPPassword)
+		if len(cfg.Accounts[i].Headers) > 0 {
+			expanded := make(map[string]string, len(cfg.Accounts[i].Headers))
+			for k, v := range cfg.Accounts[i].Headers {
+				expanded[k] = expandSecretEnv(v)
+			}
+			cfg.Accounts[i].Headers = expanded
+		}
 	}
 
 	return cfg, nil

@@ -52,17 +52,18 @@ func newSyncCmd() *cobra.Command {
 				return err
 			}
 
-			drv, err := driverFactoryFunc(selectedAccount)
-			if err != nil {
-				return err
-			}
-
 			queryMailbox := strings.TrimSpace(mailbox)
 			if queryMailbox == "" {
 				queryMailbox = selectedAccount.Mailbox
 			}
 			if strings.TrimSpace(queryMailbox) == "" {
 				queryMailbox = "INBOX"
+			}
+			selectedAccount.Mailbox = queryMailbox
+
+			drv, err := driverFactoryFunc(selectedAccount)
+			if err != nil {
+				return err
 			}
 
 			items, err := drv.List(cmd.Context(), schema.SearchQuery{

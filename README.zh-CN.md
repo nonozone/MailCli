@@ -31,7 +31,7 @@ MailCLI 不是：
 - 默认允许 Agent 自动发送、删除、移动或标记邮件的服务
 - 在 Go 核心里替模型替你做最终判断的系统
 
-默认 MCP server 只暴露读和配置诊断能力：parse、list、get、sync、search、threads、thread、config doctor、config capabilities。send、delete、move、mark 这类会改变邮箱状态的动作默认不会暴露给 Agent。
+默认 MCP server 只暴露读、配置诊断和安全的草稿准备能力：parse、list、get、sync、search、threads、thread、triage、config doctor、config capabilities 以及 send/reply prepare（仅写入本地待确认 intent，不自动发信）。直接 send、delete、move、mark 这类会改变邮箱状态的动作默认不会暴露给 Agent。
 
 ## 适合谁
 
@@ -114,24 +114,24 @@ make demo-local-thread-check
 
 ## 项目状态
 
-MailCLI 已经发布 **v0.2.0**，包含一键安装和 MCP Agent 接入。当前 `main` 分支新增的是现有邮箱 onboarding 的第一阶段能力。
+MailCLI 已经发布 **v0.3.0**，包含一键安装、MCP Agent 接入、本机 Web 控制面板、确定性 triage evidence 与通用 HTTP 邮件驱动。
 
 现在已经可用的部分：
 
-- 将本地 `.eml` 或 stdin 解析为 `StandardMessage`
-- 通过 provider preset 接入已有 Gmail、Outlook / Microsoft 365、QQ 邮箱、163 邮箱和通用 IMAP 邮箱
-- 从已配置的 IMAP 账户列出邮件
-- 通过序号、UID 或 `Message-ID` 抓取并解析邮件
+- 将本地 `.eml` 或 stdin 解析为 `StandardMessage`（支持 `--save-attachments` 一键导出附件）
+- 通过 `mailcli account add|list|use|remove` 管理 Gmail、Outlook / Microsoft 365、QQ 邮箱、163 邮箱、通用 IMAP 和通用 HTTP REST 后端账户
+- 从已配置的 IMAP 或 HTTP 账户列出邮件
+- 通过序号、UID 或 `Message-ID` 抓取并解析邮件（支持 `--mailbox` 与 `--save-attachments`）
 - 将近期邮件同步到本地 SQLite 索引（BulkFetcher + BulkUpsert 单事务，错误隔离）
 - 通过 FTS5 全文检索本地索引，附带字段权重重排序
 - 查看本地索引中的会话 / thread 摘要
-- 编译出站草稿和回复草稿
-- 通过 SMTP 为 IMAP 风格账户发信
-- 为 `send` / `reply` 生成可确认的 intent，并把准备、执行、失败结果写入本地 operation log
+- 编译出站草稿和回复草稿（支持直接命令行参数 `--from`/`--to`/`--subject`/`--body`/`--attach` 或 JSON 草稿输入，自动按发件域名生成 `Message-ID`）
+- 通过 SMTP（自动剥离 `Bcc` 邮件头）或通用 HTTP 邮件后端发信
+- 为 `send` / `reply` 生成可确认的 intent，并把准备、执行、失败结果写入本地 operation log（MCP 已开放 `mailcli_send_prepare` / `mailcli_reply_prepare` 安全起草）
 - 删除、移动、读/未读标记远端邮件
 - 将本地索引导出为 JSONL、JSON 或 CSV
 - **watch** 一个或多个邮箱（IMAP IDLE 推送事件流，重启后持久化去重）
-- `mailcli account add` / `mailcli config init` / `mailcli config show` / `mailcli config doctor` / `mailcli config test` / `mailcli config capabilities` 创建、查看、诊断、测试配置与账户能力
+- `mailcli account add|list|use|remove` / `mailcli config init` / `mailcli config show` / `mailcli config doctor` / `mailcli config test` / `mailcli config capabilities` 创建、查看、诊断、测试配置与账户能力
 - 通过实验性的本机 `mailcli web` 控制面板查看账户状态、同步邮件、统一索引收件箱、阅读 message/thread，并检查 operation queue
 - 通过稳定 JSON 契约与 Go、shell 和外部 agent 工作流协作
 - OpenAI 和 Anthropic 格式的 LLM Tool Use Schema（`tools/` 目录）
@@ -156,7 +156,7 @@ MailCLI 已经发布 **v0.2.0**，包含一键安装和 MCP Agent 接入。当�
 - `mailcli operations list|show`
 - `mailcli export`
 - `mailcli watch`
-- `mailcli account add`
+- `mailcli account add|list|use|remove`
 - `mailcli config init|show|doctor|test|capabilities`
 - `StandardMessage`
 - `TriageRecord` / `TriageEnrichment`
@@ -197,7 +197,8 @@ v1 Web 面板仅限本机使用。它不开放局域网/公网服务，不在浏
 
 当前内置的 driver 类型：
 
-- `imap`，用于真实邮箱接入
+- `imap`，用于真实 IMAP/SMTP 邮箱接入
+- `http`，用于对接任意实现 [HTTP Driver 协议规范](docs/zh-CN/spec/http-driver.md) 的自建邮件服务或 REST 网关
 - `dir`，用于本地 `.eml` 目录和零网络 agent 工作流
 - `stub`，用于本地开发、测试和 driver 扩展示例
 

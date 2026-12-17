@@ -2,7 +2,9 @@ package composer
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"html"
 	"mime"
@@ -24,7 +26,7 @@ var markdownTableSeparatorRe = regexp.MustCompile(`^:?-{3,}:?$`)
 // ComposeDraft renders a new message draft as a MIME byte slice and returns
 // the generated Message-ID alongside it.
 func ComposeDraft(draft schema.DraftMessage) (raw []byte, messageID string, err error) {
-	messageID = fmt.Sprintf("<%d@mailcli.local>", time.Now().UnixNano())
+	messageID = resolveMessageID(draft.From, draft.Headers)
 	headers := map[string]string{
 		"Message-ID":   messageID,
 		"Date":         time.Now().UTC().Format(time.RFC1123Z),
@@ -59,7 +61,7 @@ func ComposeDraft(draft schema.DraftMessage) (raw []byte, messageID string, err 
 // ComposeReply renders a reply draft as a MIME byte slice and returns the
 // generated Message-ID alongside it.
 func ComposeReply(draft schema.ReplyDraft) (raw []byte, messageID string, err error) {
-	messageID = fmt.Sprintf("<%d@mailcli.local>", time.Now().UnixNano())
+	messageID = resolveMessageID(draft.From, draft.Headers)
 	headers := map[string]string{
 		"Message-ID":   messageID,
 		"Date":         time.Now().UTC().Format(time.RFC1123Z),
@@ -95,6 +97,41 @@ func ComposeReply(draft schema.ReplyDraft) (raw []byte, messageID string, err er
 	}
 	headers["Content-Type"] = contentType
 	return renderMessage(headers, body), messageID, nil
+}
+
+func resolveMessageID(from *schema.Address, customHeaders map[string]string) string {
+	for k, v := range customHeaders {
+		if strings.EqualFold(k, "Message-ID") && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	domain := messageIDDomain(from)
+	return fmt.Sprintf("<%d.%s@%s>", time.Now().UnixNano(), randomHex(8), domain)
+}
+
+func messageIDDomain(from *schema.Address) string {
+	const fallback = "mailcli.local"
+	if from == nil {
+		return fallback
+	}
+	addr := strings.TrimSpace(from.Address)
+	at := strings.LastIndexByte(addr, '@')
+	if at <= 0 || at == len(addr)-1 {
+		return fallback
+	}
+	domain := strings.ToLower(strings.TrimSpace(addr[at+1:]))
+	if domain == "" || strings.ContainsAny(domain, " \t\r\n<>@") {
+		return fallback
+	}
+	return domain
+}
+
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
 }
 
 func renderMessage(headers map[string]string, body []byte) []byte {

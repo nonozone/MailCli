@@ -285,3 +285,62 @@ func TestComposeDraftRendersMarkdownTablesIntoHTML(t *testing.T) {
 		}
 	}
 }
+
+func TestComposeMessageIDDerivesDomainFromSenderAndAddsEntropy(t *testing.T) {
+	raw1, id1, err := ComposeDraft(schema.DraftMessage{
+		From:     &schema.Address{Address: "hello@Example.COM"},
+		To:       []schema.Address{{Address: "user@example.org"}},
+		Subject:  "One",
+		BodyText: "First",
+	})
+	if err != nil {
+		t.Fatalf("expected compose to succeed: %v", err)
+	}
+	_, id2, err := ComposeDraft(schema.DraftMessage{
+		From:     &schema.Address{Address: "hello@Example.COM"},
+		To:       []schema.Address{{Address: "user@example.org"}},
+		Subject:  "Two",
+		BodyText: "Second",
+	})
+	if err != nil {
+		t.Fatalf("expected second compose to succeed: %v", err)
+	}
+
+	if !strings.HasPrefix(id1, "<") || !strings.HasSuffix(id1, "@example.com>") {
+		t.Fatalf("expected Message-ID to use sender domain @example.com, got %q", id1)
+	}
+	if id1 == id2 {
+		t.Fatalf("expected distinct Message-IDs, got duplicate %q", id1)
+	}
+	if !strings.Contains(string(raw1), "Message-ID: "+id1) {
+		t.Fatalf("expected MIME to contain generated Message-ID %q", id1)
+	}
+
+	// Fallback to mailcli.local when From is absent.
+	_, fallbackID, err := ComposeDraft(schema.DraftMessage{
+		To:       []schema.Address{{Address: "user@example.org"}},
+		Subject:  "No From",
+		BodyText: "Body",
+	})
+	if err != nil {
+		t.Fatalf("expected compose without From to succeed: %v", err)
+	}
+	if !strings.HasSuffix(fallbackID, "@mailcli.local>") {
+		t.Fatalf("expected fallback domain @mailcli.local, got %q", fallbackID)
+	}
+
+	// Preserve explicit custom Message-ID header.
+	_, customID, err := ComposeReply(schema.ReplyDraft{
+		From:     &schema.Address{Address: "hello@example.com"},
+		To:       []schema.Address{{Address: "user@example.org"}},
+		Subject:  "Custom",
+		BodyText: "Body",
+		Headers:  map[string]string{"Message-ID": "<pinned-123@example.com>"},
+	})
+	if err != nil {
+		t.Fatalf("expected compose with custom Message-ID to succeed: %v", err)
+	}
+	if customID != "<pinned-123@example.com>" {
+		t.Fatalf("expected pinned Message-ID, got %q", customID)
+	}
+}

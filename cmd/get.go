@@ -1,15 +1,20 @@
 package cmd
 
 import (
-	"github.com/spf13/cobra"
+	"fmt"
+	"strings"
+
 	"github.com/nonozone/MailCli/pkg/parser"
+	"github.com/spf13/cobra"
 )
 
 func newGetCmd() *cobra.Command {
 	var (
-		configPath string
-		account    string
-		format     string
+		configPath      string
+		account         string
+		mailbox         string
+		format          string
+		saveAttachments string
 	)
 
 	cmd := &cobra.Command{
@@ -21,6 +26,9 @@ func newGetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if mb := strings.TrimSpace(mailbox); mb != "" {
+				selectedAccount.Mailbox = mb
+			}
 
 			drv, err := driverFactoryFunc(selectedAccount)
 			if err != nil {
@@ -30,6 +38,18 @@ func newGetCmd() *cobra.Command {
 			raw, err := drv.FetchRaw(cmd.Context(), args[0])
 			if err != nil {
 				return err
+			}
+
+			if dir := strings.TrimSpace(saveAttachments); dir != "" {
+				saved, err := parser.SaveAttachments(raw, dir)
+				if err != nil {
+					return err
+				}
+				if !Quiet {
+					for _, p := range saved {
+						fmt.Fprintf(cmd.ErrOrStderr(), "saved attachment: %s\n", p)
+					}
+				}
 			}
 
 			msg, err := parser.Parse(raw)
@@ -43,6 +63,8 @@ func newGetCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&configPath, "config", "", "config file path")
 	cmd.Flags().StringVar(&account, "account", "", "account name override")
+	cmd.Flags().StringVar(&mailbox, "mailbox", "", "mailbox override")
 	cmd.Flags().StringVar(&format, "format", "json", "output format: json, yaml, table")
+	cmd.Flags().StringVar(&saveAttachments, "save-attachments", "", "directory to save message attachments to")
 	return cmd
 }

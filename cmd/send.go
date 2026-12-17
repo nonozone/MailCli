@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	netmail "net/mail"
 	"strings"
 
 	"github.com/nonozone/MailCli/internal/config"
@@ -25,31 +26,198 @@ func ErrSendFailureForExit() error {
 	return errSendFailure
 }
 
+type draftFlagOptions struct {
+	from             string
+	to               []string
+	cc               []string
+	bcc              []string
+	subject          string
+	bodyText         string
+	bodyMD           string
+	attachments      []string
+	replyToID        string
+	replyToMessageID string
+	mailbox          string
+}
+
+func (o draftFlagOptions) hasAnyDraftFlag() bool {
+	return strings.TrimSpace(o.from) != "" ||
+		len(o.to) > 0 ||
+		len(o.cc) > 0 ||
+		len(o.bcc) > 0 ||
+		strings.TrimSpace(o.subject) != "" ||
+		strings.TrimSpace(o.bodyText) != "" ||
+		strings.TrimSpace(o.bodyMD) != "" ||
+		len(o.attachments) > 0 ||
+		strings.TrimSpace(o.replyToID) != "" ||
+		strings.TrimSpace(o.replyToMessageID) != ""
+}
+
+func registerDraftFlags(cmd *cobra.Command, opts *draftFlagOptions, includeReply bool) {
+	cmd.Flags().StringVar(&opts.from, "from", "", "sender address override (e.g. 'Name <user@example.com>' or 'user@example.com')")
+	cmd.Flags().StringArrayVar(&opts.to, "to", nil, "recipient address (repeatable or comma-separated)")
+	cmd.Flags().StringArrayVar(&opts.cc, "cc", nil, "CC address (repeatable or comma-separated)")
+	cmd.Flags().StringArrayVar(&opts.bcc, "bcc", nil, "BCC address (repeatable or comma-separated)")
+	cmd.Flags().StringVar(&opts.subject, "subject", "", "message subject")
+	cmd.Flags().StringVar(&opts.bodyText, "body", "", "plain text message body")
+	cmd.Flags().StringVar(&opts.bodyMD, "body-md", "", "markdown message body")
+	cmd.Flags().StringArrayVar(&opts.attachments, "attach", nil, "attachment file path (repeatable)")
+	if includeReply {
+		cmd.Flags().StringVar(&opts.replyToID, "reply-to-id", "", "message ID in mailbox to reply to")
+		cmd.Flags().StringVar(&opts.replyToMessageID, "reply-to-message-id", "", "explicit In-Reply-To Message-ID header")
+		cmd.Flags().StringVar(&opts.mailbox, "mailbox", "", "mailbox override when resolving --reply-to-id")
+	}
+}
+
+func loadOrBuildDraftMessage(cmd *cobra.Command, args []string, opts draftFlagOptions) (schema.DraftMessage, error) {
+	var draft schema.DraftMessage
+	if len(args) == 1 {
+		raw, err := readInput(cmd, args[0])
+		if err != nil {
+			return schema.DraftMessage{}, err
+		}
+		if err := json.Unmarshal(raw, &draft); err != nil {
+			return schema.DraftMessage{}, err
+		}
+	} else if !opts.hasAnyDraftFlag() {
+		return schema.DraftMessage{}, fmt.Errorf("draft file or flags (e.g. --to, --subject, --body) are required")
+	}
+
+	if err := applyDraftFlagOverrides(&draft.From, &draft.To, &draft.Cc, &draft.Bcc, &draft.Subject, &draft.BodyText, &draft.BodyMD, &draft.Attachments, opts); err != nil {
+		return schema.DraftMessage{}, err
+	}
+	return draft, nil
+}
+
+func loadOrBuildReplyDraft(cmd *cobra.Command, args []string, opts draftFlagOptions) (schema.ReplyDraft, error) {
+	var draft schema.ReplyDraft
+	if len(args) == 1 {
+		raw, err := readInput(cmd, args[0])
+		if err != nil {
+			return schema.ReplyDraft{}, err
+		}
+		if err := json.Unmarshal(raw, &draft); err != nil {
+			return schema.ReplyDraft{}, err
+		}
+	} else if !opts.hasAnyDraftFlag() {
+		return schema.ReplyDraft{}, fmt.Errorf("reply draft file or flags (e.g. --reply-to-id, --body) are required")
+	}
+
+	if err := applyDraftFlagOverrides(&draft.From, &draft.To, &draft.Cc, &draft.Bcc, &draft.Subject, &draft.BodyText, &draft.BodyMD, &draft.Attachments, opts); err != nil {
+		return schema.ReplyDraft{}, err
+	}
+	if id := strings.TrimSpace(opts.replyToID); id != "" {
+		draft.ReplyToID = id
+	}
+	if msgID := strings.TrimSpace(opts.replyToMessageID); msgID != "" {
+		draft.ReplyToMessageID = msgID
+	}
+	return draft, nil
+}
+
+func applyDraftFlagOverrides(
+	from **schema.Address,
+	to, cc, bcc *[]schema.Address,
+	subject, bodyText, bodyMD *string,
+	attachments *[]schema.Attachment,
+	opts draftFlagOptions,
+) error {
+	if rawFrom := strings.TrimSpace(opts.from); rawFrom != "" {
+		parsed, err := parseCLIAddress(rawFrom)
+		if err != nil {
+			return fmt.Errorf("invalid --from address: %w", err)
+		}
+		*from = &parsed
+	}
+	if len(opts.to) > 0 {
+		parsed, err := parseCLIAddressList(opts.to)
+		if err != nil {
+			return fmt.Errorf("invalid --to address: %w", err)
+		}
+		*to = parsed
+	}
+	if len(opts.cc) > 0 {
+		parsed, err := parseCLIAddressList(opts.cc)
+		if err != nil {
+			return fmt.Errorf("invalid --cc address: %w", err)
+		}
+		*cc = parsed
+	}
+	if len(opts.bcc) > 0 {
+		parsed, err := parseCLIAddressList(opts.bcc)
+		if err != nil {
+			return fmt.Errorf("invalid --bcc address: %w", err)
+		}
+		*bcc = parsed
+	}
+	if strings.TrimSpace(opts.subject) != "" {
+		*subject = opts.subject
+	}
+	if strings.TrimSpace(opts.bodyText) != "" {
+		*bodyText = opts.bodyText
+	}
+	if strings.TrimSpace(opts.bodyMD) != "" {
+		*bodyMD = opts.bodyMD
+	}
+	for _, p := range opts.attachments {
+		trimmed := strings.TrimSpace(p)
+		if trimmed != "" {
+			*attachments = append(*attachments, schema.Attachment{Path: trimmed})
+		}
+	}
+	return nil
+}
+
+func parseCLIAddress(raw string) (schema.Address, error) {
+	parsed, err := netmail.ParseAddress(strings.TrimSpace(raw))
+	if err != nil {
+		return schema.Address{}, err
+	}
+	return schema.Address{
+		Name:    strings.TrimSpace(parsed.Name),
+		Address: strings.TrimSpace(parsed.Address),
+	}, nil
+}
+
+func parseCLIAddressList(values []string) ([]schema.Address, error) {
+	var out []schema.Address
+	for _, entry := range values {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" {
+			continue
+		}
+		addrs, err := netmail.ParseAddressList(trimmed)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range addrs {
+			out = append(out, schema.Address{
+				Name:    strings.TrimSpace(a.Name),
+				Address: strings.TrimSpace(a.Address),
+			})
+		}
+	}
+	return out, nil
+}
+
 func newSendCmd() *cobra.Command {
 	var (
 		configPath string
 		account    string
 		dryRun     bool
+		draftOpts  draftFlagOptions
 	)
 
 	cmd := &cobra.Command{
 		Use:   "send [file|-]",
-		Short: "Send a draft message or print its MIME in dry-run mode",
-		Args:  cobra.ExactArgs(1),
+		Short: "Send a draft message (from JSON file, stdin, or flags) or print MIME in dry-run mode",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			accountName := account
 			providerName := ""
 
-			raw, err := readInput(cmd, args[0])
+			draft, err := loadOrBuildDraftMessage(cmd, args, draftOpts)
 			if err != nil {
-				if dryRun {
-					return err
-				}
-				return writeSendFailure(cmd, providerName, accountName, err)
-			}
-
-			var draft schema.DraftMessage
-			if err := json.Unmarshal(raw, &draft); err != nil {
 				if dryRun {
 					return err
 				}
@@ -110,6 +278,7 @@ func newSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&configPath, "config", "", "config file path")
 	cmd.Flags().StringVar(&account, "account", "", "account name override")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print MIME instead of sending it")
+	registerDraftFlags(cmd, &draftOpts, false)
 	cmd.AddCommand(newSendPrepareCmd())
 	cmd.AddCommand(newSendConfirmCmd())
 	return cmd
@@ -120,20 +289,16 @@ func newSendPrepareCmd() *cobra.Command {
 		configPath     string
 		account        string
 		operationsPath string
+		draftOpts      draftFlagOptions
 	)
 
 	cmd := &cobra.Command{
 		Use:   "prepare [file|-]",
 		Short: "Prepare a send intent without sending mail",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			raw, err := readInput(cmd, args[0])
+			draft, err := loadOrBuildDraftMessage(cmd, args, draftOpts)
 			if err != nil {
-				return err
-			}
-
-			var draft schema.DraftMessage
-			if err := json.Unmarshal(raw, &draft); err != nil {
 				return err
 			}
 
@@ -186,6 +351,7 @@ func newSendPrepareCmd() *cobra.Command {
 	cmd.Flags().StringVar(&configPath, "config", "", "config file path")
 	cmd.Flags().StringVar(&account, "account", "", "account name override")
 	cmd.Flags().StringVar(&operationsPath, "operations", "", "operations log path")
+	registerDraftFlags(cmd, &draftOpts, false)
 	return cmd
 }
 
@@ -276,26 +442,19 @@ func newReplyCmd() *cobra.Command {
 		configPath string
 		account    string
 		dryRun     bool
+		draftOpts  draftFlagOptions
 	)
 
 	cmd := &cobra.Command{
 		Use:   "reply [file|-]",
-		Short: "Compile a reply draft into MIME or print it in dry-run mode",
-		Args:  cobra.ExactArgs(1),
+		Short: "Compile or send a reply (from JSON file, stdin, or flags)",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			accountName := account
 			providerName := ""
 
-			raw, err := readInput(cmd, args[0])
+			draft, err := loadOrBuildReplyDraft(cmd, args, draftOpts)
 			if err != nil {
-				if dryRun {
-					return err
-				}
-				return writeSendFailure(cmd, providerName, accountName, err)
-			}
-
-			var draft schema.ReplyDraft
-			if err := json.Unmarshal(raw, &draft); err != nil {
 				if dryRun {
 					return err
 				}
@@ -311,6 +470,9 @@ func newReplyCmd() *cobra.Command {
 				selectedAccount, err = resolveSelectedAccount(configPath, account, draft.Account)
 				if err != nil {
 					return writeSendFailure(cmd, providerName, accountName, err)
+				}
+				if mb := strings.TrimSpace(draftOpts.mailbox); mb != "" {
+					selectedAccount.Mailbox = mb
 				}
 				accountName = selectedAccount.Name
 				providerName = selectedAccount.Driver
@@ -365,6 +527,7 @@ func newReplyCmd() *cobra.Command {
 	cmd.Flags().StringVar(&configPath, "config", "", "config file path")
 	cmd.Flags().StringVar(&account, "account", "", "account name override")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print MIME instead of sending it")
+	registerDraftFlags(cmd, &draftOpts, true)
 	cmd.AddCommand(newReplyPrepareCmd())
 	cmd.AddCommand(newReplyConfirmCmd())
 	return cmd
@@ -375,26 +538,25 @@ func newReplyPrepareCmd() *cobra.Command {
 		configPath     string
 		account        string
 		operationsPath string
+		draftOpts      draftFlagOptions
 	)
 
 	cmd := &cobra.Command{
 		Use:   "prepare [file|-]",
 		Short: "Prepare a reply intent without sending mail",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			raw, err := readInput(cmd, args[0])
+			draft, err := loadOrBuildReplyDraft(cmd, args, draftOpts)
 			if err != nil {
-				return err
-			}
-
-			var draft schema.ReplyDraft
-			if err := json.Unmarshal(raw, &draft); err != nil {
 				return err
 			}
 
 			selectedAccount, err := resolveSelectedAccount(configPath, account, draft.Account)
 			if err != nil {
 				return err
+			}
+			if mb := strings.TrimSpace(draftOpts.mailbox); mb != "" {
+				selectedAccount.Mailbox = mb
 			}
 			applyDefaultFromAddress(selectedAccount, &draft.From)
 
@@ -451,6 +613,7 @@ func newReplyPrepareCmd() *cobra.Command {
 	cmd.Flags().StringVar(&configPath, "config", "", "config file path")
 	cmd.Flags().StringVar(&account, "account", "", "account name override")
 	cmd.Flags().StringVar(&operationsPath, "operations", "", "operations log path")
+	registerDraftFlags(cmd, &draftOpts, true)
 	return cmd
 }
 

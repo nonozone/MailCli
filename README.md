@@ -31,7 +31,7 @@ MailCLI is not:
 - a service that grants agents automatic permission to send, delete, move, or mark mail
 - a promise that a model has made a decision for you inside the Go core
 
-By default, the MCP server exposes read and setup tools: parse, list, get, sync, search, threads, thread, and config diagnostics/capabilities. Mutating mailbox actions such as send, delete, move, and mark are not exposed through the default MCP server.
+By default, the MCP server exposes read, setup, and safe draft-preparation tools: parse, list, get, sync, search, threads, thread, triage, config diagnostics/capabilities, and send/reply prepare (writing local intents awaiting human confirmation). Direct mutating actions such as send, delete, move, and mark are not exposed through the default MCP server.
 
 ## Who It Is For
 
@@ -115,20 +115,20 @@ make demo-local-thread-check
 
 ## Project Status
 
-MailCLI has a published **v0.2.0** release with one-command installation and MCP agent setup. The current `main` branch adds existing-mailbox onboarding work.
+MailCLI has a published **v0.3.0** release with one-command installation, MCP agent setup, local Web Mail Center, structured triage evidence, and a generic HTTP mail driver.
 
 Working today:
 
-- parse local `.eml` input or stdin into `StandardMessage`
-- add existing mailbox accounts with provider presets for Gmail, Outlook / Microsoft 365, QQ Mail, 163 Mail, and generic IMAP
-- list messages from configured IMAP accounts (with `--since`/`--before` date filters)
-- fetch and parse messages by sequence number, UID, or `Message-ID`
+- parse local `.eml` input or stdin into `StandardMessage` (and save attachments with `--save-attachments`)
+- add and manage mailbox accounts with `mailcli account add|list|use|remove` (provider presets for Gmail, Outlook / Microsoft 365, QQ Mail, 163 Mail, generic IMAP, and generic HTTP REST backends)
+- list messages from configured IMAP or HTTP accounts (with `--since`/`--before` date filters)
+- fetch and parse messages by sequence number, UID, or `Message-ID` (with `--mailbox` and `--save-attachments`)
 - sync recent messages into a local searchable index (BulkFetcher, BulkUpsert single-transaction, error isolation)
 - search a local message index with FTS5 full-text search and field-weighted ranking
 - inspect local conversation/thread summaries from indexed messages
-- compile outbound drafts and replies (RFC 2047 encoded headers)
-- send through SMTP-backed IMAP-style accounts (returns `message_id`)
-- prepare and confirm send/reply intents with local operation logs for agent-safe outbound workflows
+- compile outbound drafts and replies (RFC 2047 encoded headers, sender-domain `Message-ID`, direct CLI flags `--from`/`--to`/`--subject`/`--body`/`--attach` or JSON draft input)
+- send through SMTP-backed IMAP accounts (with automatic `Bcc` header stripping) or generic HTTP mail backends (returns `message_id`)
+- prepare and confirm send/reply intents with local operation logs for agent-safe outbound workflows (including `mailcli_send_prepare` / `mailcli_reply_prepare` in MCP)
 - delete, move, mark-read/unread on remote mailboxes
 - export the local index as JSONL, JSON, or CSV
 - **watch** one or more mailboxes with IMAP IDLE push (streaming JSONL event feed, persistent seen state across restarts)
@@ -159,7 +159,7 @@ Stable enough to build against in current `main`:
 - `mailcli operations list|show`
 - `mailcli export`
 - `mailcli watch`
-- `mailcli account add`
+- `mailcli account add|list|use|remove`
 - `mailcli config init|show|doctor|test|capabilities`
 - `StandardMessage`
 - `TriageRecord` / `TriageEnrichment`
@@ -204,7 +204,8 @@ authority.
 
 Current built-in driver types:
 
-- `imap` for real mailbox access
+- `imap` for real IMAP/SMTP mailbox access
+- `http` for any self-hosted mail backend or REST relay implementing the [HTTP Driver Protocol](docs/en/spec/http-driver.md)
 - `dir` for local `.eml` directories and zero-network agent workflows
 - `stub` for local development, tests, and driver-extension examples
 

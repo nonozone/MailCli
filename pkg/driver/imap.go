@@ -289,7 +289,7 @@ func (d *imapDriver) SendRaw(ctx context.Context, raw []byte) error {
 		return err
 	}
 
-	return smtpSendFunc(d.smtp, from, recipients, raw)
+	return smtpSendFunc(d.smtp, from, recipients, stripHeader(raw, "Bcc"))
 }
 
 // ─── BulkFetcher interface ───────────────────────────────────────────────────
@@ -693,6 +693,73 @@ func extractEnvelope(raw []byte) (string, []string, error) {
 	}
 
 	return fromList[0].Address, recipients, nil
+}
+
+// stripHeader removes all occurrences of headerName (case-insensitive, including
+// RFC 5322 folded continuation lines) from the header section of a raw MIME
+// message while preserving the body verbatim.
+func stripHeader(raw []byte, headerName string) []byte {
+	s := string(raw)
+	sepIdx := -1
+	sepLen := 0
+
+	if strings.HasPrefix(s, "\r\n") {
+		return append([]byte(nil), raw...)
+	}
+	if strings.HasPrefix(s, "\n") {
+		return append([]byte(nil), raw...)
+	}
+
+	crlfIdx := strings.Index(s, "\r\n\r\n")
+	lfIdx := strings.Index(s, "\n\n")
+	switch {
+	case crlfIdx >= 0 && (lfIdx < 0 || crlfIdx < lfIdx):
+		sepIdx = crlfIdx
+		sepLen = 4
+	case lfIdx >= 0:
+		sepIdx = lfIdx
+		sepLen = 2
+	}
+
+	var headerPart, bodyPart string
+	if sepIdx >= 0 {
+		headerPart = s[:sepIdx]
+		bodyPart = s[sepIdx:]
+	} else {
+		headerPart = s
+		bodyPart = ""
+	}
+
+	lineEnding := "\r\n"
+	if !strings.Contains(headerPart, "\r\n") && strings.Contains(headerPart, "\n") {
+		lineEnding = "\n"
+	}
+
+	lines := strings.Split(headerPart, lineEnding)
+	kept := make([]string, 0, len(lines))
+	skipping := false
+	for _, line := range lines {
+		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+			if !skipping {
+				kept = append(kept, line)
+			}
+			continue
+		}
+		if colon := strings.IndexByte(line, ':'); colon > 0 && strings.EqualFold(strings.TrimSpace(line[:colon]), headerName) {
+			skipping = true
+			continue
+		}
+		skipping = false
+		kept = append(kept, line)
+	}
+
+	var out strings.Builder
+	out.Grow(len(raw))
+	out.WriteString(strings.Join(kept, lineEnding))
+	if sepLen > 0 {
+		out.WriteString(bodyPart)
+	}
+	return []byte(out.String())
 }
 
 func sendSMTP(cfg smtpConfig, from string, to []string, raw []byte) error {

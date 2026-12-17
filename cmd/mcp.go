@@ -240,6 +240,43 @@ func safeMCPTools() []mcpTool {
 				"account": stringSchema("Account name"),
 			}, nil),
 		},
+		{
+			Name:        "mailcli_send_prepare",
+			Description: "Prepare a send intent (draft) without sending email. Returns an intent_id and confirm_command for human approval.",
+			InputSchema: objectSchema(map[string]any{
+				"config":      stringSchema("MailCLI config path"),
+				"account":     stringSchema("Account name"),
+				"operations":  stringSchema("Operations log path"),
+				"from":        stringSchema("Optional sender address override"),
+				"to":          stringArraySchema("Recipient email addresses"),
+				"cc":          stringArraySchema("CC email addresses"),
+				"bcc":         stringArraySchema("BCC email addresses"),
+				"subject":     stringSchema("Message subject"),
+				"body":        stringSchema("Plain text body"),
+				"body_md":     stringSchema("Markdown body"),
+				"attachments": stringArraySchema("Local attachment file paths"),
+			}, []string{"to", "subject"}),
+		},
+		{
+			Name:        "mailcli_reply_prepare",
+			Description: "Prepare a reply intent (draft) without sending email. Returns an intent_id and confirm_command for human approval.",
+			InputSchema: objectSchema(map[string]any{
+				"config":              stringSchema("MailCLI config path"),
+				"account":             stringSchema("Account name"),
+				"mailbox":             stringSchema("Mailbox name when resolving reply_to_id"),
+				"operations":          stringSchema("Operations log path"),
+				"reply_to_id":         stringSchema("Message ID in mailbox to reply to"),
+				"reply_to_message_id": stringSchema("Optional explicit In-Reply-To Message-ID header"),
+				"from":                stringSchema("Optional sender address override"),
+				"to":                  stringArraySchema("Optional recipient overrides"),
+				"cc":                  stringArraySchema("Optional CC addresses"),
+				"bcc":                 stringArraySchema("Optional BCC addresses"),
+				"subject":             stringSchema("Optional subject override"),
+				"body":                stringSchema("Plain text reply body"),
+				"body_md":             stringSchema("Markdown reply body"),
+				"attachments":         stringArraySchema("Local attachment file paths"),
+			}, []string{"reply_to_id"}),
+		},
 	}
 }
 
@@ -371,6 +408,49 @@ func mcpToolCommandArgs(name string, input map[string]any) ([]string, error) {
 		args = appendOptionalStringFlag(args, "--config", input, "config")
 		args = appendOptionalStringFlag(args, "--account", input, "account")
 		return args, nil
+	case "mailcli_send_prepare":
+		to := stringSliceArg(input, "to")
+		if len(to) == 0 {
+			return nil, fmt.Errorf("to is required")
+		}
+		subject := stringArg(input, "subject")
+		if subject == "" {
+			return nil, fmt.Errorf("subject is required")
+		}
+		args := []string{"send", "prepare"}
+		args = appendOptionalStringFlag(args, "--config", input, "config")
+		args = appendOptionalStringFlag(args, "--account", input, "account")
+		args = appendOptionalStringFlag(args, "--operations", input, "operations")
+		args = appendOptionalStringFlag(args, "--from", input, "from")
+		args = appendRepeatedStringFlag(args, "--to", to)
+		args = appendRepeatedStringFlag(args, "--cc", stringSliceArg(input, "cc"))
+		args = appendRepeatedStringFlag(args, "--bcc", stringSliceArg(input, "bcc"))
+		args = append(args, "--subject", subject)
+		args = appendOptionalStringFlag(args, "--body", input, "body")
+		args = appendOptionalStringFlag(args, "--body-md", input, "body_md")
+		args = appendRepeatedStringFlag(args, "--attach", stringSliceArg(input, "attachments"))
+		return args, nil
+	case "mailcli_reply_prepare":
+		replyToID := stringArg(input, "reply_to_id")
+		if replyToID == "" {
+			return nil, fmt.Errorf("reply_to_id is required")
+		}
+		args := []string{"reply", "prepare"}
+		args = appendOptionalStringFlag(args, "--config", input, "config")
+		args = appendOptionalStringFlag(args, "--account", input, "account")
+		args = appendOptionalStringFlag(args, "--mailbox", input, "mailbox")
+		args = appendOptionalStringFlag(args, "--operations", input, "operations")
+		args = append(args, "--reply-to-id", replyToID)
+		args = appendOptionalStringFlag(args, "--reply-to-message-id", input, "reply_to_message_id")
+		args = appendOptionalStringFlag(args, "--from", input, "from")
+		args = appendRepeatedStringFlag(args, "--to", stringSliceArg(input, "to"))
+		args = appendRepeatedStringFlag(args, "--cc", stringSliceArg(input, "cc"))
+		args = appendRepeatedStringFlag(args, "--bcc", stringSliceArg(input, "bcc"))
+		args = appendOptionalStringFlag(args, "--subject", input, "subject")
+		args = appendOptionalStringFlag(args, "--body", input, "body")
+		args = appendOptionalStringFlag(args, "--body-md", input, "body_md")
+		args = appendRepeatedStringFlag(args, "--attach", stringSliceArg(input, "attachments"))
+		return args, nil
 	default:
 		return nil, fmt.Errorf("unknown tool: %s", name)
 	}
@@ -421,6 +501,58 @@ func integerSchema(description string) map[string]any {
 
 func booleanSchema(description string) map[string]any {
 	return map[string]any{"type": "boolean", "description": description}
+}
+
+func stringArraySchema(description string) map[string]any {
+	return map[string]any{
+		"type":        "array",
+		"description": description,
+		"items":       map[string]any{"type": "string"},
+	}
+}
+
+func appendRepeatedStringFlag(args []string, flag string, values []string) []string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			args = append(args, flag, trimmed)
+		}
+	}
+	return args
+}
+
+func stringSliceArg(input map[string]any, key string) []string {
+	if input == nil {
+		return nil
+	}
+	raw, ok := input[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case string:
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return []string{trimmed}
+		}
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+		}
+		return out
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, s := range v {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 func appendCommonMailboxArgs(args []string, input map[string]any) []string {

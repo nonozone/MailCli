@@ -1,15 +1,20 @@
 package cmd
 
 import (
+	"fmt"
 	"io"
 	"os"
+	"strings"
 
-	"github.com/spf13/cobra"
 	"github.com/nonozone/MailCli/pkg/parser"
+	"github.com/spf13/cobra"
 )
 
 func newParseCmd() *cobra.Command {
-	var format string
+	var (
+		format          string
+		saveAttachments string
+	)
 
 	cmd := &cobra.Command{
 		Use:   "parse [file|-]",
@@ -19,6 +24,18 @@ func newParseCmd() *cobra.Command {
 			raw, err := readInput(cmd, args[0])
 			if err != nil {
 				return err
+			}
+
+			if dir := strings.TrimSpace(saveAttachments); dir != "" {
+				saved, err := parser.SaveAttachments(raw, dir)
+				if err != nil {
+					return err
+				}
+				if !Quiet {
+					for _, p := range saved {
+						fmt.Fprintf(cmd.ErrOrStderr(), "saved attachment: %s\n", p)
+					}
+				}
 			}
 
 			msg, err := parser.Parse(raw)
@@ -31,6 +48,7 @@ func newParseCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&format, "format", "json", "output format: json, yaml, table")
+	cmd.Flags().StringVar(&saveAttachments, "save-attachments", "", "directory to save message attachments to")
 	return cmd
 }
 

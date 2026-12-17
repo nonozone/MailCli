@@ -2,9 +2,12 @@ package cmd
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -48,6 +51,9 @@ func newConfigInitCmd() *cobra.Command {
 		smtpPasswordEnv string
 		smtpTLSEnabled  bool
 		dirPath         string
+		baseURL         string
+		headers         []string
+		timeout         string
 		force           bool
 	)
 
@@ -89,6 +95,9 @@ func newConfigInitCmd() *cobra.Command {
 				smtpPasswordEnv: smtpPasswordEnv,
 				smtpTLSEnabled:  smtpTLSEnabled,
 				dirPath:         dirPath,
+				baseURL:         baseURL,
+				headers:         headers,
+				timeout:         timeout,
 			})
 			if err != nil {
 				return err
@@ -124,10 +133,10 @@ func newConfigInitCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&configPath, "config", "", "config file path")
 	cmd.Flags().StringVar(&account, "account", "", "account name")
-	cmd.Flags().StringVar(&driverName, "driver", "", "driver type: imap, dir, stub")
+	cmd.Flags().StringVar(&driverName, "driver", "", "driver type: imap, http, dir, stub")
 	cmd.Flags().StringVar(&host, "host", "", "IMAP host")
 	cmd.Flags().IntVar(&port, "port", 993, "IMAP port")
-	cmd.Flags().StringVar(&username, "username", "", "IMAP username")
+	cmd.Flags().StringVar(&username, "username", "", "IMAP username or default From address")
 	cmd.Flags().StringVar(&passwordEnv, "password-env", "", "environment variable name for the IMAP password")
 	cmd.Flags().BoolVar(&tlsEnabled, "tls", true, "enable TLS for IMAP")
 	cmd.Flags().StringVar(&mailbox, "mailbox", "INBOX", "default mailbox")
@@ -137,6 +146,9 @@ func newConfigInitCmd() *cobra.Command {
 	cmd.Flags().StringVar(&smtpPasswordEnv, "smtp-password-env", "", "environment variable name for the SMTP password")
 	cmd.Flags().BoolVar(&smtpTLSEnabled, "smtp-tls", true, "enable TLS for SMTP")
 	cmd.Flags().StringVar(&dirPath, "path", "", "local .eml directory for dir driver")
+	cmd.Flags().StringVar(&baseURL, "base-url", "", "base HTTP/HTTPS endpoint for http driver")
+	cmd.Flags().StringArrayVar(&headers, "header", nil, "HTTP request header in Key=Value form (repeatable; supports ${ENV_VAR})")
+	cmd.Flags().StringVar(&timeout, "timeout", "", "HTTP request timeout duration (e.g. 30s)")
 	cmd.Flags().BoolVar(&force, "force", false, "overwrite an existing config file")
 	return cmd
 }
@@ -156,6 +168,9 @@ type initialAccountOptions struct {
 	smtpPasswordEnv string
 	smtpTLSEnabled  bool
 	dirPath         string
+	baseURL         string
+	headers         []string
+	timeout         string
 }
 
 func buildInitialAccountConfig(opts initialAccountOptions) (config.AccountConfig, error) {
@@ -212,6 +227,35 @@ func buildInitialAccountConfig(opts initialAccountOptions) (config.AccountConfig
 			}
 			account.SMTPPassword = envReference(opts.smtpPasswordEnv)
 			account.SMTPTLS = opts.smtpTLSEnabled
+		}
+	case "http":
+		rawURL := strings.TrimSpace(opts.baseURL)
+		if rawURL == "" {
+			return config.AccountConfig{}, fmt.Errorf("--base-url is required for http config")
+		}
+		if !validHTTPBaseURL(rawURL) {
+			return config.AccountConfig{}, fmt.Errorf("--base-url must be a valid http or https URL")
+		}
+		account.BaseURL = strings.TrimRight(rawURL, "/")
+		account.Username = strings.TrimSpace(opts.username)
+		if t := strings.TrimSpace(opts.timeout); t != "" {
+			d, err := time.ParseDuration(t)
+			if err != nil || d <= 0 {
+				return config.AccountConfig{}, fmt.Errorf("--timeout must be a positive duration")
+			}
+			account.Timeout = t
+		}
+		if len(opts.headers) > 0 {
+			parsedHeaders := make(map[string]string, len(opts.headers))
+			for _, rawHeader := range opts.headers {
+				key, value, ok := strings.Cut(rawHeader, "=")
+				key = strings.TrimSpace(key)
+				if !ok || key == "" {
+					return config.AccountConfig{}, fmt.Errorf("--header must be in Key=Value form: %q", rawHeader)
+				}
+				parsedHeaders[key] = strings.TrimSpace(value)
+			}
+			account.Headers = parsedHeaders
 		}
 	case "dir":
 		if strings.TrimSpace(opts.dirPath) == "" {
@@ -308,6 +352,28 @@ func newConfigShowCmd() *cobra.Command {
 						}
 						fmt.Fprintf(out, "    username: %s\n", smtpUser)
 						fmt.Fprintf(out, "    tls:      %v\n", acc.SMTPTLS)
+					}
+				case "http":
+					fmt.Fprintf(out, "  base_url: %s\n", acc.BaseURL)
+					if acc.Username != "" {
+						fmt.Fprintf(out, "  username: %s\n", acc.Username)
+					}
+					if acc.Mailbox != "" {
+						fmt.Fprintf(out, "  mailbox:  %s\n", acc.Mailbox)
+					}
+					if acc.Timeout != "" {
+						fmt.Fprintf(out, "  timeout:  %s\n", acc.Timeout)
+					}
+					if len(acc.Headers) > 0 {
+						fmt.Fprintf(out, "  headers:\n")
+						keys := make([]string, 0, len(acc.Headers))
+						for k := range acc.Headers {
+							keys = append(keys, k)
+						}
+						sort.Strings(keys)
+						for _, k := range keys {
+							fmt.Fprintf(out, "    %s: <redacted>\n", k)
+						}
 					}
 				case "dir":
 					fmt.Fprintf(out, "  path:     %s\n", acc.Path)
@@ -513,12 +579,39 @@ func diagnoseAccount(rawAccount, resolvedAccount config.AccountConfig) schema.Ac
 			"password",
 		))
 		result.Checks = append(result.Checks, diagnoseSMTP(rawAccount, resolvedAccount)...)
+	case "http":
+		if strings.TrimSpace(rawAccount.BaseURL) == "" {
+			result.Checks = append(result.Checks, diagnostic("error", "http_base_url_missing", "HTTP driver requires base_url", "base_url"))
+		} else if !validHTTPBaseURL(rawAccount.BaseURL) {
+			result.Checks = append(result.Checks, diagnostic("error", "http_base_url_invalid", "HTTP base_url must be a valid http or https URL", "base_url"))
+		} else {
+			result.Checks = append(result.Checks, diagnostic("ok", "http_base_url_present", "HTTP base_url is configured", "base_url"))
+		}
+		if t := strings.TrimSpace(rawAccount.Timeout); t != "" {
+			if d, err := time.ParseDuration(t); err != nil || d <= 0 {
+				result.Checks = append(result.Checks, diagnostic("error", "http_timeout_invalid", "HTTP timeout must be a positive duration", "timeout"))
+			}
+		}
+		if len(rawAccount.Headers) > 0 {
+			keys := make([]string, 0, len(rawAccount.Headers))
+			for k := range rawAccount.Headers {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				rawVal := rawAccount.Headers[k]
+				resolvedVal := resolvedAccount.Headers[k]
+				if strings.Contains(rawVal, "$") && (strings.TrimSpace(resolvedVal) == "" || hasUnresolvedEnvVar(rawVal)) {
+					result.Checks = append(result.Checks, diagnostic("error", "http_header_env_unset", fmt.Sprintf("HTTP header %q references an unset environment variable", k), "headers."+k))
+				}
+			}
+		}
 	case "dir":
 		result.Checks = append(result.Checks, requireString(rawAccount.Path, "dir_path_missing", "dir driver requires path", "path"))
 	case "stub":
 		result.Checks = append(result.Checks, diagnostic("ok", "stub_configured", "stub driver is always locally available", "driver"))
 	default:
-		result.Checks = append(result.Checks, diagnostic("error", "driver_unsupported", "driver must be one of: imap, dir, stub", "driver"))
+		result.Checks = append(result.Checks, diagnostic("error", "driver_unsupported", "driver must be one of: imap, http, dir, stub", "driver"))
 	}
 
 	result.Status = aggregateDiagnosticsStatus(result.Checks)
@@ -653,6 +746,20 @@ func accountCapabilities(account config.AccountConfig) schema.AccountCapabilitie
 			MarkRead:   result.Configuration.InboundConfigured,
 			LocalIndex: result.Configuration.InboundConfigured,
 		}
+	case "http":
+		result.Capabilities = schema.MailCapabilities{
+			List:       result.Configuration.InboundConfigured,
+			FetchRaw:   result.Configuration.InboundConfigured,
+			Search:     result.Configuration.InboundConfigured,
+			Threads:    result.Configuration.InboundConfigured,
+			Watch:      result.Configuration.InboundConfigured,
+			Send:       result.Configuration.OutboundConfigured,
+			Reply:      result.Configuration.OutboundConfigured,
+			Delete:     result.Configuration.InboundConfigured,
+			Move:       result.Configuration.InboundConfigured,
+			MarkRead:   result.Configuration.InboundConfigured,
+			LocalIndex: result.Configuration.InboundConfigured,
+		}
 	case "dir":
 		result.Capabilities = schema.MailCapabilities{
 			List:       result.Configuration.InboundConfigured,
@@ -687,6 +794,8 @@ func inboundConfigured(account config.AccountConfig) bool {
 	switch strings.ToLower(strings.TrimSpace(account.Driver)) {
 	case "imap":
 		return strings.TrimSpace(account.Host) != "" && account.Port != 0 && strings.TrimSpace(account.Username) != "" && strings.TrimSpace(account.Password) != ""
+	case "http":
+		return validHTTPBaseURL(account.BaseURL)
 	case "dir":
 		return strings.TrimSpace(account.Path) != ""
 	case "stub":
@@ -702,9 +811,31 @@ func outboundConfigured(account config.AccountConfig) bool {
 		username := firstNonEmpty(account.SMTPUsername, account.Username)
 		password := firstNonEmpty(account.SMTPPassword, account.Password)
 		return strings.TrimSpace(account.SMTPHost) != "" && account.SMTPPort != 0 && username != "" && password != ""
+	case "http":
+		return validHTTPBaseURL(account.BaseURL)
 	case "stub":
 		return true
 	default:
 		return false
 	}
+}
+
+func validHTTPBaseURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	parsed, err := url.Parse(trimmed)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && strings.TrimSpace(parsed.Host) != ""
+}
+
+func hasUnresolvedEnvVar(raw string) bool {
+	unset := false
+	os.Expand(raw, func(name string) string {
+		if _, ok := os.LookupEnv(name); !ok || strings.TrimSpace(os.Getenv(name)) == "" {
+			unset = true
+		}
+		return ""
+	})
+	return unset
 }

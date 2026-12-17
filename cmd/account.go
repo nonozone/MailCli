@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/olekukonko/tablewriter"
 	"github.com/spf13/cobra"
 
 	"github.com/nonozone/MailCli/internal/config"
@@ -59,7 +60,181 @@ func newAccountCmd() *cobra.Command {
 		},
 	}
 	cmd.AddCommand(newAccountAddCmd())
+	cmd.AddCommand(newAccountListCmd())
+	cmd.AddCommand(newAccountUseCmd())
+	cmd.AddCommand(newAccountRemoveCmd())
 	return cmd
+}
+
+type accountListItem struct {
+	Name     string `json:"name"`
+	Driver   string `json:"driver"`
+	Provider string `json:"provider,omitempty"`
+	Username string `json:"username,omitempty"`
+	Mailbox  string `json:"mailbox,omitempty"`
+	Current  bool   `json:"current"`
+}
+
+func newAccountListCmd() *cobra.Command {
+	var (
+		configPath string
+		format     string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List configured mailbox accounts",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if configPath == "" {
+				configPath = config.DefaultPath()
+			}
+			cfg, err := config.LoadRaw(configPath)
+			if err != nil {
+				return fmt.Errorf("load config: %w", err)
+			}
+
+			items := make([]accountListItem, 0, len(cfg.Accounts))
+			for _, acc := range cfg.Accounts {
+				items = append(items, accountListItem{
+					Name:     acc.Name,
+					Driver:   acc.Driver,
+					Provider: acc.Provider,
+					Username: acc.Username,
+					Mailbox:  acc.Mailbox,
+					Current:  acc.Name == cfg.CurrentAccount,
+				})
+			}
+
+			switch strings.ToLower(strings.TrimSpace(format)) {
+			case "", "table", "text":
+				table := tablewriter.NewWriter(cmd.OutOrStdout())
+				table.SetHeader([]string{"Current", "Name", "Driver", "Provider", "Username", "Mailbox"})
+				for _, item := range items {
+					marker := ""
+					if item.Current {
+						marker = "*"
+					}
+					table.Append([]string{marker, item.Name, item.Driver, item.Provider, item.Username, item.Mailbox})
+				}
+				table.Render()
+				return nil
+			case "json":
+				return writeJSON(cmd.OutOrStdout(), items)
+			default:
+				return fmt.Errorf("unsupported format: %s", format)
+			}
+		},
+	}
+
+	cmd.Flags().StringVar(&configPath, "config", "", "config file path")
+	cmd.Flags().StringVar(&format, "format", "table", "output format: table, json")
+	return cmd
+}
+
+func newAccountUseCmd() *cobra.Command {
+	var configPath string
+
+	cmd := &cobra.Command{
+		Use:   "use [account]",
+		Short: "Switch the default current account",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if configPath == "" {
+				configPath = config.DefaultPath()
+			}
+			target := strings.TrimSpace(args[0])
+			cfg, err := config.LoadRaw(configPath)
+			if err != nil {
+				return fmt.Errorf("load config: %w", err)
+			}
+			if !configHasAccount(cfg, target) {
+				return fmt.Errorf("%w: %s", config.ErrAccountNotFound, target)
+			}
+			cfg.CurrentAccount = target
+			if err := saveConfigFile(configPath, cfg); err != nil {
+				return err
+			}
+			return writeJSON(cmd.OutOrStdout(), map[string]any{
+				"status":          "updated",
+				"current_account": target,
+				"config_path":     configPath,
+			})
+		},
+	}
+
+	cmd.Flags().StringVar(&configPath, "config", "", "config file path")
+	return cmd
+}
+
+func newAccountRemoveCmd() *cobra.Command {
+	var configPath string
+
+	cmd := &cobra.Command{
+		Use:   "remove [account]",
+		Short: "Remove a configured account",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if configPath == "" {
+				configPath = config.DefaultPath()
+			}
+			target := strings.TrimSpace(args[0])
+			cfg, err := config.LoadRaw(configPath)
+			if err != nil {
+				return fmt.Errorf("load config: %w", err)
+			}
+
+			kept := make([]config.AccountConfig, 0, len(cfg.Accounts))
+			removed := false
+			for _, acc := range cfg.Accounts {
+				if acc.Name == target {
+					removed = true
+					continue
+				}
+				kept = append(kept, acc)
+			}
+			if !removed {
+				return fmt.Errorf("%w: %s", config.ErrAccountNotFound, target)
+			}
+			cfg.Accounts = kept
+			if cfg.CurrentAccount == target {
+				if len(kept) > 0 {
+					cfg.CurrentAccount = kept[0].Name
+				} else {
+					cfg.CurrentAccount = ""
+				}
+			}
+			if err := saveConfigFile(configPath, cfg); err != nil {
+				return err
+			}
+			return writeJSON(cmd.OutOrStdout(), map[string]any{
+				"status":          "removed",
+				"account":         target,
+				"current_account": cfg.CurrentAccount,
+				"config_path":     configPath,
+			})
+		},
+	}
+
+	cmd.Flags().StringVar(&configPath, "config", "", "config file path")
+	return cmd
+}
+
+func saveConfigFile(configPath string, cfg config.Config) error {
+	data, err := config.Marshal(cfg)
+	if err != nil {
+		return fmt.Errorf("marshal config: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		return fmt.Errorf("create config directory: %w", err)
+	}
+	if err := os.WriteFile(configPath, data, 0o600); err != nil {
+		return fmt.Errorf("write config: %w", err)
+	}
+	if err := os.Chmod(configPath, 0o600); err != nil {
+		return fmt.Errorf("set config permissions: %w", err)
+	}
+	return nil
 }
 
 func newAccountAddCmd() *cobra.Command {
