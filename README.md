@@ -107,6 +107,14 @@ $env:MAILCLI_AGENT_AUTO_CONFIGURE = "1"
 irm https://raw.githubusercontent.com/nonozone/MailCli/main/install.ps1 | iex
 ```
 
+### Agent Skill
+
+MailCLI ships a ready-to-use Agent Skill in [`skills/mailcli/`](skills/mailcli/SKILL.md) so AI agents (Antigravity, Claude Code, Codex, etc.) can guide users through setting up a personal inbox (Gmail, Outlook, QQ Mail, 163 Mail, or generic IMAP), syncing/searching threads locally, and safely preparing/confirming outbound emails:
+
+```bash
+npx skills add nonozone/MailCli
+```
+
 If you are maintaining the repository itself, the local demo artifacts now have a standard check entrypoint:
 
 ```bash

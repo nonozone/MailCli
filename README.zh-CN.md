@@ -106,6 +106,14 @@ $env:MAILCLI_AGENT_AUTO_CONFIGURE = "1"
 irm https://raw.githubusercontent.com/nonozone/MailCli/main/install.ps1 | iex
 ```
 
+### Agent Skill
+
+仓库内置了开箱即用的 Agent Skill（[`skills/mailcli/`](skills/mailcli/SKILL.md)），可供 Antigravity、Claude Code、Codex 等 Agent 直接调用，引导普通用户配置个人邮箱（Gmail、Outlook、QQ 邮箱、163 邮箱、通用 IMAP）、本地同步检索会话，并通过两步 `prepare` / `confirm` 安全收发邮件：
+
+```bash
+npx skills add nonozone/MailCli
+```
+
 如果你正在维护仓库本身，现在也有统一的 demo 产物校验入口：
 
 ```bash
